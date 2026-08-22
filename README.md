@@ -39,7 +39,7 @@ Requires Python 3.13+ and at least one external stripper on `PATH`: [`mat2`](htt
 
 ```bash
 uv sync
-python main.py            # watch dirty/ continuously
+python main.py             # watch dirty/ continuously
 python main.py once        # drain dirty/ once and exit
 ```
 
@@ -64,3 +64,5 @@ Run the test suite with:
 ```bash
 uv run pytest
 ```
+
+<br>
