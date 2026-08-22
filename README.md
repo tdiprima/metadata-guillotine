@@ -54,7 +54,7 @@ Configure via environment variables or a `guillotine.conf` file (`KEY=VALUE`, en
 | `GUILLOTINE_SHRED_ORIGINAL` | `true` | Overwrite-and-delete the original |
 | `GUILLOTINE_SHRED_PASSES` | `1` | Overwrite passes (1–8) |
 | `GUILLOTINE_REENCODE_IMAGES` | `true` | Re-encode images from raw pixels |
-| `GUILLOTINE_JPEG_QUALITY` | `92` | Quality used when re-encoding JPEGs |
+| `GUILLOTINE_JPEG_QUALITY` | `95` | Quality used when re-encoding JPEGs |
 | `GUILLOTINE_MAX_FILE_MB` | `2048` | Reject files larger than this |
 | `GUILLOTINE_WORKERS` | `2` | Concurrent scrub workers |
 | `GUILLOTINE_LOG_LEVEL` / `GUILLOTINE_LOG_FORMAT` | `INFO` / `json` | Logging verbosity and format |
