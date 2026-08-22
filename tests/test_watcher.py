@@ -112,6 +112,38 @@ def test_backlog_is_picked_up_at_startup(config):
     assert enqueue_existing_files(work_queue, config) == 1
 
 
+def test_observer_is_started_before_backlog_scan(config, monkeypatch):
+    events: list[str] = []
+
+    class FakeObserver:
+        def schedule(self, handler, path, recursive):  # noqa: ANN001
+            events.append("schedule")
+
+        def start(self):
+            events.append("start")
+
+        def stop(self):
+            events.append("stop")
+
+        def join(self, timeout=None):  # noqa: ANN001
+            events.append("join")
+
+    def fake_enqueue_existing_files(work_queue, seen_config):  # noqa: ANN001
+        assert seen_config.dirty_dir == config.dirty_dir
+        events.append("scan")
+        return 0
+
+    monkeypatch.setattr(
+        "guillotine.watcher.enqueue_existing_files", fake_enqueue_existing_files
+    )
+
+    guillotine = Guillotine(replace(config, workers=0))
+    guillotine._observer = FakeObserver()
+    guillotine.start()
+
+    assert events == ["schedule", "start", "scan"]
+
+
 @needs_stripper
 def test_a_dropped_file_is_scrubbed_end_to_end(config):
     """The real observer, real workers, real exiftool. The whole machine."""

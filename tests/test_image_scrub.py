@@ -93,6 +93,19 @@ def test_lsb_payload_is_destroyed_in_a_lossless_image(tmp_path):
     assert all(value % 2 == 0 for value in channel_bytes)
 
 
+def test_indexed_png_keeps_its_visible_colours(tmp_path):
+    target = tmp_path / "indexed.png"
+    image = Image.new("P", (2, 2))
+    image.putpalette([200, 40, 80] + [0, 0, 0] * 255)
+    image.putdata([0, 0, 0, 0])
+    image.save(target)
+
+    scrub_image(target, reencode=True, jpeg_quality=92)
+
+    with Image.open(target) as scrubbed:
+        assert scrubbed.convert("RGB").getpixel((0, 0)) == (200, 40, 80)
+
+
 def test_animated_gif_keeps_its_frames(tmp_path):
     target = tmp_path / "loop.gif"
     frames = [
@@ -101,10 +114,11 @@ def test_animated_gif_keeps_its_frames(tmp_path):
     ]
     frames[0].save(target, save_all=True, append_images=frames[1:], duration=100)
 
-    scrub_image(target, reencode=True, jpeg_quality=92)
+    steps = scrub_image(target, reencode=True, jpeg_quality=92)
 
     with Image.open(target) as image:
         assert getattr(image, "n_frames", 1) == 3
+    assert "reencode" not in steps
 
 
 def test_a_file_that_is_not_an_image_is_rejected(tmp_path):

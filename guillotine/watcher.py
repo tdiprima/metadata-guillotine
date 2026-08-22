@@ -135,12 +135,12 @@ class Guillotine:
             worker.start()
             self._workers.append(worker)
 
-        backlog = enqueue_existing_files(self._queue, self._config)
-
         self._observer.schedule(
             DirtyFolderHandler(self._queue), str(self._config.dirty_dir), recursive=False
         )
         self._observer.start()
+
+        backlog = enqueue_existing_files(self._queue, self._config)
 
         logger.info(
             "guillotine armed",

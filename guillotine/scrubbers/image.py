@@ -37,16 +37,26 @@ def _flatten_least_significant_bits(image: Image.Image) -> Image.Image:
     )
 
 
+def _render_visible_pixels(image: Image.Image) -> Image.Image:
+    """Converts encoded colour models into direct visible pixels."""
+    if image.mode == "1":
+        return image.convert("RGB")
+    if image.mode == "P":
+        return image.convert("RGBA" if "transparency" in image.info else "RGB")
+    return image
+
+
 def _rebuild_without_metadata(image: Image.Image) -> Image.Image:
     """Returns a fresh image holding only pixels.
 
     Rebuilding from raw bytes leaves every `info` entry behind: EXIF blocks, ICC
     profiles, PNG text chunks, XMP packets. Nothing carries over except colour.
     """
-    return Image.frombytes(image.mode, image.size, image.tobytes())
+    rendered = _render_visible_pixels(image)
+    return Image.frombytes(rendered.mode, rendered.size, rendered.tobytes())
 
 
-def _reencode(path: Path, jpeg_quality: int) -> None:
+def _reencode(path: Path, jpeg_quality: int) -> bool:
     """Rewrites the image from its pixels alone. Raises ScrubError on failure."""
     try:
         with Image.open(path) as opened:
@@ -64,7 +74,7 @@ def _reencode(path: Path, jpeg_quality: int) -> None:
                         "path": str(path),
                     },
                 )
-                return
+                return False
 
             opened.load()
             clean = _rebuild_without_metadata(opened)
@@ -79,6 +89,7 @@ def _reencode(path: Path, jpeg_quality: int) -> None:
                 clean = clean.convert("RGB")
 
         clean.save(path, format=image_format, **save_options)
+        return True
     except (UnidentifiedImageError, Image.DecompressionBombError) as exc:
         raise ScrubError(f"refusing to re-encode {path.name}: {exc}") from exc
     except (OSError, ValueError) as exc:
@@ -94,8 +105,8 @@ def scrub_image(path: Path, reencode: bool, jpeg_quality: int) -> list[str]:
     steps: list[str] = []
 
     if reencode:
-        _reencode(path, jpeg_quality)
-        steps.append("reencode")
+        if _reencode(path, jpeg_quality):
+            steps.append("reencode")
 
     stripper = strip_with_mat2 if find_tool(MAT2) else strip_with_exiftool
     try:
