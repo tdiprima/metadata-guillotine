@@ -1,7 +1,7 @@
 [project]
 name = "metadata-guillotine"
 version = "0.1.0"
-description = "Add your description here"
+description = "Python + watchdog pipeline auto-scrubs image metadata on drop, keeping originals private."
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
