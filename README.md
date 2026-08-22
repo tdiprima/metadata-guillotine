@@ -62,7 +62,7 @@ Configure via environment variables or a `guillotine.conf` file (`KEY=VALUE`, en
 Run the test suite with:
 
 ```bash
-uv run pytest
+PYTHONPATH=. uv run pytest
 ```
 
 <br>
