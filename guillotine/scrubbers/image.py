@@ -1,0 +1,107 @@
+"""Image scrubbing: tag removal, re-encoding, and LSB steganography flattening."""
+
+import logging
+from pathlib import Path
+
+from PIL import Image, UnidentifiedImageError
+
+from ..errors import ScrubError, ToolError
+from ..tools import MAT2, find_tool, strip_with_exiftool, strip_with_mat2
+
+logger = logging.getLogger(__name__)
+
+# Formats whose pixels survive a re-encode byte for byte. LSB payloads survive
+# with them, so those images get their low bits flattened as well.
+LOSSLESS_FORMATS = frozenset({"PNG", "BMP", "TIFF", "GIF", "WEBP"})
+
+# Modes whose channel bytes we may safely rewrite. Palette and 1-bit images are
+# converted first, since touching a palette index changes the visible colour.
+DIRECT_LSB_MODES = frozenset({"L", "LA", "RGB", "RGBA"})
+
+LSB_CLEAR_MASK = 0xFE
+
+
+def _flatten_least_significant_bits(image: Image.Image) -> Image.Image:
+    """Zeroes the low bit of every channel byte.
+
+    LSB steganography hides a payload in exactly those bits. Clearing them
+    destroys the payload and shifts each channel by at most 1/255, which no eye
+    resolves. A lossy re-encode does this for free; a lossless one does not.
+    """
+    if image.mode not in DIRECT_LSB_MODES:
+        image = image.convert("RGBA" if "A" in image.getbands() else "RGB")
+
+    return Image.merge(
+        image.mode,
+        [band.point(lambda value: value & LSB_CLEAR_MASK) for band in image.split()],
+    )
+
+
+def _rebuild_without_metadata(image: Image.Image) -> Image.Image:
+    """Returns a fresh image holding only pixels.
+
+    Rebuilding from raw bytes leaves every `info` entry behind: EXIF blocks, ICC
+    profiles, PNG text chunks, XMP packets. Nothing carries over except colour.
+    """
+    return Image.frombytes(image.mode, image.size, image.tobytes())
+
+
+def _reencode(path: Path, jpeg_quality: int) -> None:
+    """Rewrites the image from its pixels alone. Raises ScrubError on failure."""
+    try:
+        with Image.open(path) as opened:
+            image_format = opened.format
+            frame_count = getattr(opened, "n_frames", 1)
+
+            if frame_count > 1:
+                # Re-encoding would flatten an animation to a single frame, which
+                # is data loss the user did not ask for. Tag stripping still ran.
+                logger.info(
+                    "animated image left encoded as-is",
+                    extra={
+                        "event": "reencode_skip",
+                        "reason": "animated",
+                        "path": str(path),
+                    },
+                )
+                return
+
+            opened.load()
+            clean = _rebuild_without_metadata(opened)
+
+        if image_format in LOSSLESS_FORMATS:
+            clean = _flatten_least_significant_bits(clean)
+
+        save_options: dict[str, object] = {}
+        if image_format == "JPEG":
+            save_options["quality"] = jpeg_quality
+            if clean.mode not in ("RGB", "L"):
+                clean = clean.convert("RGB")
+
+        clean.save(path, format=image_format, **save_options)
+    except (UnidentifiedImageError, Image.DecompressionBombError) as exc:
+        raise ScrubError(f"refusing to re-encode {path.name}: {exc}") from exc
+    except (OSError, ValueError) as exc:
+        raise ScrubError(f"re-encode failed for {path.name}: {exc}") from exc
+
+
+def scrub_image(path: Path, reencode: bool, jpeg_quality: int) -> list[str]:
+    """Cleans an image in place. Returns the list of steps that actually ran.
+
+    Order matters: re-encode first so the pixel rewrite cannot reintroduce tags,
+    then strip whatever tags the encoder wrote on its way out.
+    """
+    steps: list[str] = []
+
+    if reencode:
+        _reencode(path, jpeg_quality)
+        steps.append("reencode")
+
+    stripper = strip_with_mat2 if find_tool(MAT2) else strip_with_exiftool
+    try:
+        stripper(path)
+    except ToolError as exc:
+        raise ScrubError(f"tag stripping failed for {path.name}: {exc}") from exc
+    steps.append(stripper.__name__)
+
+    return steps

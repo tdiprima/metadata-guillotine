@@ -1,0 +1,124 @@
+"""Image scrubbing: tags die, LSB payloads die, odd inputs fail loudly."""
+
+import pytest
+from PIL import Image
+
+from guillotine.errors import ScrubError
+from guillotine.scrubbers.image import scrub_image
+from guillotine.tools import EXIFTOOL, MAT2, find_tool
+
+pytestmark = pytest.mark.skipif(
+    find_tool(EXIFTOOL) is None and find_tool(MAT2) is None,
+    reason="needs exiftool or mat2 installed",
+)
+
+GPS_IFD_TAG = 0x8825
+MAKE_TAG = 0x010F
+DESCRIPTION_TAG = 0x010E
+
+
+def _write_jpeg_with_gps(path, size=(64, 48)):
+    """Writes a JPEG carrying a Make tag and GPS coordinates."""
+    image = Image.new("RGB", size, color=(120, 45, 200))
+    exif = Image.Exif()
+    exif[MAKE_TAG] = "SuperPhone 12"
+    exif[DESCRIPTION_TAG] = "shot at home"
+    exif[GPS_IFD_TAG] = {1: "N", 2: (40.0, 42.0, 46.0)}
+    image.save(path, format="JPEG", exif=exif)
+    return path
+
+
+def _read_exif(path):
+    with Image.open(path) as image:
+        return dict(image.getexif())
+
+
+def test_exif_is_gone_after_scrub(tmp_path):
+    target = _write_jpeg_with_gps(tmp_path / "IMG_4929.jpg")
+    assert _read_exif(target), "fixture should start with EXIF"
+
+    steps = scrub_image(target, reencode=True, jpeg_quality=92)
+
+    assert _read_exif(target) == {}
+    assert "reencode" in steps
+
+
+def test_scrub_without_reencode_still_removes_exif(tmp_path):
+    target = _write_jpeg_with_gps(tmp_path / "IMG_4930.jpg")
+
+    steps = scrub_image(target, reencode=False, jpeg_quality=92)
+
+    assert _read_exif(target) == {}
+    assert "reencode" not in steps
+
+
+def test_image_stays_viewable_and_keeps_its_size(tmp_path):
+    target = _write_jpeg_with_gps(tmp_path / "photo.jpg", size=(80, 60))
+
+    scrub_image(target, reencode=True, jpeg_quality=92)
+
+    with Image.open(target) as image:
+        assert image.size == (80, 60)
+        image.verify()
+
+
+def test_png_text_chunks_are_removed(tmp_path):
+    from PIL import PngImagePlugin
+
+    target = tmp_path / "diagram.png"
+    metadata = PngImagePlugin.PngInfo()
+    metadata.add_text("Author", "Tammy DiPrima")
+    metadata.add_text("Comment", "drawn at 41.8781,-87.6298")
+    Image.new("RGB", (32, 32), (10, 20, 30)).save(target, pnginfo=metadata)
+
+    scrub_image(target, reencode=True, jpeg_quality=92)
+
+    with Image.open(target) as image:
+        assert "Author" not in image.info
+        assert "Comment" not in image.info
+
+
+def test_lsb_payload_is_destroyed_in_a_lossless_image(tmp_path):
+    """A PNG survives re-encoding byte for byte, so low bits must be flattened."""
+    target = tmp_path / "stego.png"
+    image = Image.new("RGB", (16, 16))
+    # Every channel byte odd: a maximal LSB payload.
+    image.putdata([(101, 203, 55)] * (16 * 16))
+    image.save(target)
+
+    scrub_image(target, reencode=True, jpeg_quality=92)
+
+    with Image.open(target) as scrubbed:
+        channel_bytes = scrubbed.convert("RGB").tobytes()
+    assert all(value % 2 == 0 for value in channel_bytes)
+
+
+def test_animated_gif_keeps_its_frames(tmp_path):
+    target = tmp_path / "loop.gif"
+    frames = [
+        Image.new("RGB", (8, 8), colour).convert("P")
+        for colour in ((255, 0, 0), (0, 255, 0), (0, 0, 255))
+    ]
+    frames[0].save(target, save_all=True, append_images=frames[1:], duration=100)
+
+    scrub_image(target, reencode=True, jpeg_quality=92)
+
+    with Image.open(target) as image:
+        assert getattr(image, "n_frames", 1) == 3
+
+
+def test_a_file_that_is_not_an_image_is_rejected(tmp_path):
+    target = tmp_path / "not-really.jpg"
+    target.write_bytes(b"GPS: 40.7128,-74.0060 -- plain text pretending to be a JPEG")
+
+    with pytest.raises(ScrubError):
+        scrub_image(target, reencode=True, jpeg_quality=92)
+
+
+def test_truncated_image_is_rejected(tmp_path):
+    source = _write_jpeg_with_gps(tmp_path / "whole.jpg")
+    truncated = tmp_path / "half.jpg"
+    truncated.write_bytes(source.read_bytes()[:40])
+
+    with pytest.raises(ScrubError):
+        scrub_image(truncated, reencode=True, jpeg_quality=92)
