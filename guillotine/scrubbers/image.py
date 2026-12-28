@@ -60,6 +60,24 @@ def _reject_unsupported_depth(image: Image.Image) -> None:
         )
 
 
+def _needs_lossless_strip(path: Path) -> bool:
+    """True if mat2 would lose pixel data: it redraws every image at 8 bits."""
+    try:
+        with Image.open(path) as image:
+            if image.mode in ("I", "F") or image.mode in SIXTEEN_BIT_LOW_BYTE:
+                return True
+            tags = getattr(image, "tag_v2", None)
+            if tags is not None:
+                return max(tags.get(TIFF_BITS_PER_SAMPLE, (1,))) > 8
+            return image.format == "PNG" and any(
+                str(tile[3]).endswith(";16B") for tile in image.tile
+            )
+    except Image.DecompressionBombError:
+        return True  # depth unknown, so take the path that keeps pixels
+    except OSError:
+        return False  # not readable by Pillow (HEIC): leave it to the stripper
+
+
 def _flatten_least_significant_bits(image: Image.Image) -> Image.Image:
     """Zeroes the low bit of every channel sample.
 
@@ -154,7 +172,8 @@ def scrub_image(path: Path, reencode: bool, jpeg_quality: int) -> list[str]:
         if _reencode(path, jpeg_quality):
             steps.append("reencode")
 
-    stripper = strip_with_mat2 if find_tool(MAT2) else strip_with_exiftool
+    use_mat2 = find_tool(MAT2) and not _needs_lossless_strip(path)
+    stripper = strip_with_mat2 if use_mat2 else strip_with_exiftool
     try:
         stripper(path)
     except ToolError as exc:

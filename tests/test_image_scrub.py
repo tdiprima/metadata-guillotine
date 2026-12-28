@@ -197,3 +197,13 @@ def test_unsupported_depth_is_rejected_untouched(tmp_path, name, write):
         scrub_image(target, reencode=True, jpeg_quality=92)
 
     assert target.read_bytes() == before
+
+
+def test_sixteen_bit_colour_keeps_its_depth_without_reencode(tmp_path):
+    target = tmp_path / "rgb16.png"
+    _write_sixteen_bit_rgb_png(target)
+
+    scrub_image(target, reencode=False, jpeg_quality=92)
+
+    bit_depth = target.read_bytes()[24]
+    assert bit_depth == 16
