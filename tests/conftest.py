@@ -11,8 +11,9 @@ GUILLOTINE_ENVIRONMENT_PREFIX = "GUILLOTINE_"
 
 
 @pytest.fixture(autouse=True)
-def clean_environment(monkeypatch):
-    """Keeps the developer's own GUILLOTINE_* variables out of the tests."""
+def clean_environment(monkeypatch, tmp_path):
+    """Keeps the developer's own GUILLOTINE_* variables and .env out of the tests."""
+    monkeypatch.chdir(tmp_path)
     for key in list(os.environ):
         if key.startswith(GUILLOTINE_ENVIRONMENT_PREFIX):
             monkeypatch.delenv(key, raising=False)

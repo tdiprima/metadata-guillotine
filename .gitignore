@@ -11,3 +11,6 @@ wheels/
 
 dirty/
 clean/
+
+# Local settings
+.env

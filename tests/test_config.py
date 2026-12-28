@@ -17,6 +17,7 @@ class TestDefaults:
         config = load_config(_empty_config_file(tmp_path))
         assert config.randomize_names is True
         assert config.name_bytes == 8
+        assert config.jpeg_quality == 95
         assert config.workers == 2
         assert config.log_format == "json"
 
@@ -107,3 +108,32 @@ class TestMissingConfigFile:
     def test_the_default_file_is_optional(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
         assert load_config().shred_original is True
+
+
+class TestDotenv:
+    def test_dotenv_is_loaded_from_the_current_folder(self, tmp_path):
+        (tmp_path / ".env").write_text(
+            "GUILLOTINE_SHRED_ORIGINAL=false\nexport GUILLOTINE_WORKERS=5\n"
+        )
+        config = load_config()
+        assert config.shred_original is False
+        assert config.workers == 5
+
+    def test_config_file_beats_dotenv_and_environment_beats_both(
+        self, tmp_path, monkeypatch
+    ):
+        (tmp_path / ".env").write_text(
+            "GUILLOTINE_WORKERS=3\nGUILLOTINE_NAME_BYTES=9\nGUILLOTINE_JPEG_QUALITY=80\n"
+        )
+        (tmp_path / "guillotine.conf").write_text(
+            "GUILLOTINE_WORKERS=4\nGUILLOTINE_NAME_BYTES=10\n"
+        )
+        monkeypatch.setenv("GUILLOTINE_WORKERS", "5")
+        config = load_config()
+        assert (config.workers, config.name_bytes, config.jpeg_quality) == (5, 10, 80)
+
+    def test_a_malformed_line_is_not_echoed(self, tmp_path):
+        (tmp_path / ".env").write_text("hunter2\n")
+        with pytest.raises(ConfigError) as caught:
+            load_config()
+        assert "hunter2" not in str(caught.value)

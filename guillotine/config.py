@@ -1,7 +1,7 @@
 """Configuration loading and validation.
 
-Precedence: environment variables first, then an optional KEY=VALUE file,
-then the defaults below. Validation happens once, at startup, so a bad value
+Precedence: environment variables first, then an optional KEY=VALUE config file,
+then .env in the current folder, then the defaults below. Validation happens once, at startup, so a bad value
 kills the process instead of silently producing dirty output later.
 """
 
@@ -12,6 +12,7 @@ from pathlib import Path
 from .errors import ConfigError
 
 DEFAULT_CONFIG_FILE = "guillotine.conf"
+DOTENV_FILE = ".env"
 LOG_LEVELS = frozenset({"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"})
 LOG_FORMATS = frozenset({"json", "text"})
 TRUE_VALUES = frozenset({"1", "true", "yes", "on"})
@@ -64,8 +65,8 @@ def _read_config_file(path: Path, required: bool) -> dict[str, str]:
         if not line or line.startswith("#"):
             continue
         if "=" not in line:
-            raise ConfigError(f"{path}:{number}: expected KEY=VALUE, got {raw_line!r}")
-        key, _, value = line.partition("=")
+            raise ConfigError(f"{path}:{number}: expected KEY=VALUE")  # line may be secret
+        key, _, value = line.removeprefix("export ").partition("=")
         values[key.strip()] = value.strip().strip('"').strip("'")
     return values
 
@@ -136,10 +137,12 @@ def load_config(config_file: str | None = None) -> Config:
     A file the user named must exist: falling back to the defaults would shred
     originals that the intended settings might have kept.
     """
+    dotenv_values = _read_config_file(Path(DOTENV_FILE), required=False)
     if config_file is None:
-        config_file = os.environ.get("GUILLOTINE_CONFIG_FILE") or None
+        config_file = _Source(dotenv_values).text("GUILLOTINE_CONFIG_FILE", "") or None
     path = Path(DEFAULT_CONFIG_FILE if config_file is None else config_file).expanduser()
-    source = _Source(_read_config_file(path, required=config_file is not None))
+    file_values = _read_config_file(path, required=config_file is not None)
+    source = _Source({**dotenv_values, **file_values})
 
     directories = {
         "dirty_dir": source.directory("GUILLOTINE_DIRTY_DIR", "./dirty"),
@@ -169,7 +172,7 @@ def load_config(config_file: str | None = None) -> Config:
             "GUILLOTINE_SHRED_PASSES", 1, MIN_SHRED_PASSES, MAX_SHRED_PASSES
         ),
         reencode_images=source.flag("GUILLOTINE_REENCODE_IMAGES", True),
-        jpeg_quality=source.integer("GUILLOTINE_JPEG_QUALITY", 92, 1, 100),
+        jpeg_quality=source.integer("GUILLOTINE_JPEG_QUALITY", 95, 1, 100),
         max_file_bytes=source.integer("GUILLOTINE_MAX_FILE_MB", 2048, 1, 1024 * 1024)
         * BYTES_PER_MB,
         settle_seconds=source.decimal("GUILLOTINE_SETTLE_SECONDS", 2.0, 0.1, 300.0),

@@ -60,11 +60,9 @@ uv run python main.py
 uv run python main.py once
 ```
 
-Prefer single-file processing? Use `anonymize.py` instead.
-
 ## ⚙️ Configuration
 
-Customize directories, shredding, image quality, worker count, and logging through `guillotine.conf` or environment variables.
+Customize directories, shredding, image quality, worker count, and logging. To start, copy `.env.example` to `.env`. The first place that sets a value wins: environment variables, then `guillotine.conf` (or the file named with `--config`), then `.env`.
 
 Environment variables take precedence.
 
