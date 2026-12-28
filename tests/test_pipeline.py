@@ -1,14 +1,18 @@
 """End-to-end behaviour of the scrub pipeline, including its refusals."""
 
+import errno
+from dataclasses import replace
+
 import pytest
 from PIL import Image
 
+from guillotine import pipeline
 from guillotine.errors import ScrubError, ValidationError
 from guillotine.filetypes import FileKind
-from guillotine.pipeline import STAGING_PREFIX, handle_file, process_file
+from guillotine.pipeline import STAGING_PREFIX, WORK_NAME, handle_file, process_file
 from guillotine.timestamps import NEUTRAL_TIMESTAMP
 from guillotine.tools import EXIFTOOL, MAT2, find_tool
-from main import run_once
+from main import EXIT_FILES_FAILED, EXIT_OK, run_once
 
 needs_stripper = pytest.mark.skipif(
     find_tool(EXIFTOOL) is None and find_tool(MAT2) is None,
@@ -47,8 +51,6 @@ class TestHappyPath:
         assert "4929" not in result.output_path.stem
 
     def test_output_name_is_preserved_when_randomizing_is_off(self, config):
-        from dataclasses import replace
-
         plain = replace(config, randomize_names=False)
         result = process_file(_dirty_jpeg(plain), plain)
         assert result.output_path.name == "IMG_4929.jpg"
@@ -67,8 +69,6 @@ class TestHappyPath:
         assert result.output_path.stat().st_mode & 0o777 == 0o600
 
     def test_original_survives_when_shredding_is_off(self, config):
-        from dataclasses import replace
-
         keeping = replace(config, shred_original=False)
         source = _dirty_jpeg(keeping)
         result = process_file(source, keeping)
@@ -76,8 +76,6 @@ class TestHappyPath:
         assert result.original_shredded is False
 
     def test_two_identical_names_do_not_overwrite_each_other(self, config):
-        from dataclasses import replace
-
         plain = replace(config, randomize_names=False)
         first = process_file(_dirty_jpeg(plain), plain)
         second = process_file(_dirty_jpeg(plain), plain)
@@ -99,8 +97,6 @@ class TestRefusals:
             process_file(target, config)
 
     def test_oversized_file_is_rejected(self, config):
-        from dataclasses import replace
-
         tiny_limit = replace(config, max_file_bytes=16)
         target = tiny_limit.dirty_dir / "big.jpg"
         target.write_bytes(b"x" * 64)
@@ -212,10 +208,85 @@ class TestClaim:
     @needs_stripper
     def test_an_interrupted_claim_is_finished_by_the_next_run(self, config):
         staging = config.dirty_dir / f"{STAGING_PREFIX}stale"
-        staging.mkdir()
+        (staging / WORK_NAME).mkdir(parents=True)
+        (staging / WORK_NAME / "work.jpg").write_bytes(b"stale raw copy")
         _dirty_jpeg(config).rename(staging / "IMG_4929.jpg")
 
-        run_once(config)
+        assert run_once(config) == EXIT_OK
 
         assert list(config.dirty_dir.iterdir()) == []
         assert len(list(config.clean_dir.iterdir())) == 1
+
+
+def _visible(directory):
+    return [entry.name for entry in directory.iterdir() if not entry.name.startswith(".")]
+
+
+class TestPublication:
+    @pytest.mark.parametrize("shred", [True, False])
+    def test_raw_data_never_enters_the_clean_folder(self, config, monkeypatch, shred):
+        config = replace(config, shred_original=shred)
+        seen = []
+
+        def spy(work_file, kind, seen_config):
+            seen.append(work_file)
+            assert list(config.clean_dir.iterdir()) == []
+            return ["fake"]
+
+        monkeypatch.setattr("guillotine.pipeline._scrub_in_place", spy)
+        assert handle_file(_dirty_jpeg(config), config) is not None
+
+        assert config.clean_dir not in seen[0].parents
+        assert not seen[0].exists()
+
+    @pytest.mark.parametrize("hard_links", [True, False])
+    def test_the_final_name_appears_complete(self, config, monkeypatch, hard_links):
+        plain = replace(config, randomize_names=False)
+        monkeypatch.setattr("guillotine.pipeline._scrub_in_place", lambda *_: ["fake"])
+        (plain.clean_dir / "IMG_4929.jpg").write_bytes(b"already here")
+        real_wipe = pipeline.wipe_timestamps
+
+        def wipe(path):
+            assert _visible(plain.clean_dir) == ["IMG_4929.jpg"]
+            real_wipe(path)
+
+        def no_links(*_):
+            raise OSError(errno.ENOTSUP, "not supported")
+
+        monkeypatch.setattr(pipeline, "wipe_timestamps", wipe)
+        if not hard_links:
+            monkeypatch.setattr(pipeline.os, "link", no_links)
+
+        output = process_file(_dirty_jpeg(plain), plain).output_path
+
+        assert output.name == "IMG_4929-1.jpg"
+        assert (plain.clean_dir / "IMG_4929.jpg").read_bytes() == b"already here"
+        assert output.stat().st_nlink == 1
+        assert int(output.stat().st_mtime) == NEUTRAL_TIMESTAMP
+        assert len(list(plain.clean_dir.iterdir())) == 2
+
+    def test_failed_publication_leaves_nothing_in_clean(self, config, monkeypatch):
+        def fail(path):
+            raise ScrubError("boom")
+
+        monkeypatch.setattr("guillotine.pipeline._scrub_in_place", lambda *_: ["fake"])
+        monkeypatch.setattr(pipeline, "wipe_timestamps", fail)
+
+        assert handle_file(_dirty_jpeg(config), config) is None
+        assert list(config.clean_dir.iterdir()) == []
+
+
+class TestExitStatus:
+    def test_a_rejected_file_fails_the_batch(self, config):
+        (config.dirty_dir / "notes.xyz").write_text("hello")
+        assert run_once(config) == EXIT_FILES_FAILED
+
+    def test_a_leftover_working_copy_fails_the_batch(self, config, monkeypatch):
+        def fail(path):
+            raise OSError("busy")
+
+        monkeypatch.setattr("guillotine.pipeline._scrub_in_place", lambda *_: ["fake"])
+        monkeypatch.setattr(pipeline.shutil, "rmtree", fail)
+        _dirty_jpeg(config)
+
+        assert run_once(config) == EXIT_FILES_FAILED

@@ -25,6 +25,7 @@ from guillotine.watcher import Guillotine
 logger = logging.getLogger("guillotine.main")
 
 EXIT_OK = 0
+EXIT_FILES_FAILED = 1
 EXIT_CONFIG_ERROR = 2
 EXIT_NO_TOOLS = 3
 EXIT_INTERRUPTED = 130
@@ -79,17 +80,22 @@ def check_tools() -> bool:
 
 
 def run_once(config: Config) -> int:
-    """Scrubs every file currently in the dirty folder, then returns."""
+    """Scrubs every file currently in the dirty folder. Nonzero if any failed."""
     processed = 0
+    failed = 0
     for entry in interrupted_files(config) + sorted(config.dirty_dir.iterdir()):
         if entry.is_file() and not entry.name.startswith("."):
-            handle_file(entry, config)
+            result = handle_file(entry, config)
             processed += 1
+            if result is None or not result.working_copy_removed:
+                failed += 1
 
     logger.info(
-        "drain complete", extra={"event": "drain", "status": "ok", "files": processed}
+        "drain complete",
+        extra={"event": "drain", "status": "error" if failed else "ok",
+               "files": processed, "failed": failed},
     )
-    return EXIT_OK
+    return EXIT_FILES_FAILED if failed else EXIT_OK
 
 
 def run_watch(config: Config) -> int:
@@ -101,13 +107,16 @@ def run_watch(config: Config) -> int:
             "shutdown requested",
             extra={"event": "signal", "signal": signal.Signals(signal_number).name},
         )
-        guillotine.stop()
+        guillotine.request_stop()
 
     signal.signal(signal.SIGINT, request_shutdown)
     signal.signal(signal.SIGTERM, request_shutdown)
 
-    guillotine.start()
-    guillotine.wait_forever()
+    try:
+        guillotine.start()
+        guillotine.wait_forever()
+    finally:
+        guillotine.stop()
     return EXIT_OK
 
 

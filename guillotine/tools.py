@@ -61,6 +61,8 @@ def run_tool(argv: list[str], timeout: int = DEFAULT_TIMEOUT_SECONDS) -> str:
             timeout=timeout,
             check=False,
             shell=False,
+            # Ctrl-C reaches the whole process group; active work must finish.
+            start_new_session=True,
         )
     except FileNotFoundError as exc:
         raise ToolError(f"{argv[0]} disappeared before it could run: {exc}") from exc
@@ -79,6 +81,8 @@ def run_tool(argv: list[str], timeout: int = DEFAULT_TIMEOUT_SECONDS) -> str:
 def strip_with_exiftool(path: Path) -> None:
     """Removes every writable tag in place: EXIF, XMP, IPTC, GPS, maker notes.
 
+    Orientation is kept: it identifies nobody, and the pixels depend on it.
+
     Refuses PDFs whatever their extension: exiftool goes by content, and its PDF
     edits are incremental updates that leave the old metadata recoverable.
     """
@@ -94,6 +98,8 @@ def strip_with_exiftool(path: Path) -> None:
     run_tool([
         exiftool,
         "-all=",              # drop every tag exiftool knows how to delete
+        "-CommonIFD0=",       # -all= cannot delete these from a TIFF
+        "-tagsfromfile", "@", "-Orientation",  # without it photos turn sideways
         "-overwrite_original",
         "-quiet",
         "--",                 # end of options: a filename cannot become a flag

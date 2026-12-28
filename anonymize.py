@@ -22,6 +22,7 @@ from guillotine.timestamps import wipe_timestamps
 logger = logging.getLogger("guillotine.anonymize")
 
 EXIT_OK = 0
+EXIT_FILES_FAILED = 1
 EXIT_BAD_TARGET = 2
 DEFAULT_NAME_BYTES = 8
 
@@ -53,10 +54,10 @@ def _collect_files(directory: Path) -> list[Path]:
     )
 
 
-def anonymize_directory(directory: Path, name_bytes: int, dry_run: bool) -> int:
+def anonymize_directory(directory: Path, name_bytes: int, dry_run: bool) -> tuple[int, int]:
     """Renames every file in `directory` and flattens its dates.
 
-    Returns the number of files changed. Existing names are read first, so a
+    Returns how many files were changed and how many failed. Existing names are read first, so a
     rename cannot collide with a file that has not been processed yet.
     """
     files = _collect_files(directory)
@@ -64,6 +65,7 @@ def anonymize_directory(directory: Path, name_bytes: int, dry_run: bool) -> int:
     taken = {entry.name for entry in files}
 
     changed = 0
+    failed = 0
     for entry in files:
         new_name = next_available_name(taken, plan[entry.name])
         taken.add(new_name)
@@ -87,6 +89,7 @@ def anonymize_directory(directory: Path, name_bytes: int, dry_run: bool) -> int:
                 extra={"event": "rename", "status": "error",
                        "source": entry.name, "error": str(exc)},
             )
+            failed += 1
             continue
 
         changed += 1
@@ -96,7 +99,7 @@ def anonymize_directory(directory: Path, name_bytes: int, dry_run: bool) -> int:
                    "source": entry.name, "target": new_name},
         )
 
-    return changed
+    return changed, failed
 
 
 def parse_arguments(argv: list[str]) -> argparse.Namespace:
@@ -137,13 +140,15 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ERROR: not a directory: {directory}", file=sys.stderr)
         return EXIT_BAD_TARGET
 
-    changed = anonymize_directory(directory, arguments.name_bytes, arguments.dry_run)
+    changed, failed = anonymize_directory(
+        directory, arguments.name_bytes, arguments.dry_run
+    )
     logger.info(
         "anonymize complete",
-        extra={"event": "anonymize", "status": "ok", "files": changed,
-               "dry_run": arguments.dry_run},
+        extra={"event": "anonymize", "status": "error" if failed else "ok",
+               "files": changed, "failed": failed, "dry_run": arguments.dry_run},
     )
-    return EXIT_OK
+    return EXIT_FILES_FAILED if failed else EXIT_OK
 
 
 if __name__ == "__main__":

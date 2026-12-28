@@ -1,6 +1,7 @@
 """The secondary renaming tool."""
 
-from anonymize import anonymize_directory, plan_renames
+from anonymize import EXIT_FILES_FAILED, EXIT_OK, anonymize_directory, main, plan_renames
+from guillotine.errors import ScrubError
 from guillotine.timestamps import NEUTRAL_TIMESTAMP
 
 
@@ -35,10 +36,10 @@ class TestAnonymizeDirectory:
         for name in ("IMG_1.jpg", "IMG_2.jpg"):
             (tmp_path / name).write_bytes(b"data")
 
-        changed = anonymize_directory(tmp_path, name_bytes=8, dry_run=False)
+        changed, failed = anonymize_directory(tmp_path, name_bytes=8, dry_run=False)
 
         names = sorted(entry.name for entry in tmp_path.iterdir())
-        assert changed == 2
+        assert (changed, failed) == (2, 0)
         assert all("IMG" not in name for name in names)
         assert all(
             int(entry.stat().st_mtime) == NEUTRAL_TIMESTAMP for entry in tmp_path.iterdir()
@@ -47,9 +48,9 @@ class TestAnonymizeDirectory:
     def test_dry_run_changes_nothing(self, tmp_path):
         (tmp_path / "IMG_1.jpg").write_bytes(b"data")
 
-        changed = anonymize_directory(tmp_path, name_bytes=8, dry_run=True)
+        changed, failed = anonymize_directory(tmp_path, name_bytes=8, dry_run=True)
 
-        assert changed == 1
+        assert (changed, failed) == (1, 0)
         assert (tmp_path / "IMG_1.jpg").exists()
 
     def test_content_is_preserved(self, tmp_path):
@@ -64,7 +65,7 @@ class TestAnonymizeDirectory:
         (tmp_path / ".hidden.jpg").write_bytes(b"x")
         (tmp_path / "subdir").mkdir()
 
-        assert anonymize_directory(tmp_path, name_bytes=8, dry_run=False) == 0
+        assert anonymize_directory(tmp_path, name_bytes=8, dry_run=False) == (0, 0)
         assert (tmp_path / ".hidden.jpg").exists()
         assert (tmp_path / "subdir").is_dir()
 
@@ -78,7 +79,7 @@ class TestAnonymizeDirectory:
         assert (tmp_path / "link.jpg").is_symlink()
 
     def test_empty_directory(self, tmp_path):
-        assert anonymize_directory(tmp_path, name_bytes=8, dry_run=False) == 0
+        assert anonymize_directory(tmp_path, name_bytes=8, dry_run=False) == (0, 0)
 
     def test_many_files_with_short_names_still_collide_free(self, tmp_path):
         for index in range(200):
@@ -87,3 +88,13 @@ class TestAnonymizeDirectory:
         anonymize_directory(tmp_path, name_bytes=3, dry_run=False)
 
         assert len(list(tmp_path.iterdir())) == 200
+
+    def test_a_failure_is_reported_in_the_exit_status(self, tmp_path, monkeypatch):
+        (tmp_path / "a.jpg").write_bytes(b"x")
+        assert main([str(tmp_path)]) == EXIT_OK
+
+        def fail(path):
+            raise ScrubError("boom")
+
+        monkeypatch.setattr("anonymize.wipe_timestamps", fail)
+        assert main([str(tmp_path)]) == EXIT_FILES_FAILED

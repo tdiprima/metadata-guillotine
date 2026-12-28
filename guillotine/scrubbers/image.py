@@ -3,7 +3,7 @@
 import logging
 from pathlib import Path
 
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 from ..errors import ScrubError, ToolError
 from ..tools import MAT2, find_tool, strip_with_exiftool, strip_with_mat2
@@ -109,6 +109,14 @@ def _render_visible_pixels(image: Image.Image) -> Image.Image:
     return image
 
 
+def _apply_orientation(image: Image.Image) -> Image.Image:
+    """Bakes the EXIF orientation into the pixels, since the tag gets dropped."""
+    try:
+        return ImageOps.exif_transpose(image)
+    except Exception as exc:  # noqa: BLE001 - damaged EXIF raises many types
+        raise ScrubError(f"cannot apply the EXIF orientation: {exc}") from exc
+
+
 def _rebuild_without_metadata(image: Image.Image) -> Image.Image:
     """Returns a fresh image holding only pixels.
 
@@ -141,7 +149,7 @@ def _reencode(path: Path, jpeg_quality: int) -> bool:
 
             _reject_unsupported_depth(opened)
             opened.load()
-            clean = _rebuild_without_metadata(opened)
+            clean = _rebuild_without_metadata(_apply_orientation(opened))
 
         if image_format in LOSSLESS_FORMATS:
             clean = _flatten_least_significant_bits(clean)

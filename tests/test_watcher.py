@@ -1,6 +1,5 @@
 """Queue behaviour, settle detection, and a live watch of the dirty folder."""
 
-import queue
 import threading
 import time
 from dataclasses import replace
@@ -13,6 +12,7 @@ from guillotine.tools import EXIFTOOL, MAT2, find_tool
 from guillotine.watcher import (
     DirtyFolderHandler,
     Guillotine,
+    WorkQueue,
     enqueue_existing_files,
     wait_until_stable,
 )
@@ -72,38 +72,38 @@ class TestWaitUntilStable:
 
 class TestHandler:
     def test_created_files_are_queued(self):
-        work_queue: "queue.Queue[Path | None]" = queue.Queue()
+        work_queue = WorkQueue()
         DirtyFolderHandler(work_queue).on_created(_Event(src_path="/dirty/a.jpg"))
-        assert work_queue.get_nowait() == Path("/dirty/a.jpg")
+        assert work_queue.get_nowait().path == Path("/dirty/a.jpg")
 
     def test_directories_are_ignored(self):
-        work_queue: "queue.Queue[Path | None]" = queue.Queue()
+        work_queue = WorkQueue()
         DirtyFolderHandler(work_queue).on_created(
             _Event(src_path="/dirty/sub", is_directory=True)
         )
         assert work_queue.empty()
 
     def test_hidden_files_are_ignored(self):
-        work_queue: "queue.Queue[Path | None]" = queue.Queue()
+        work_queue = WorkQueue()
         DirtyFolderHandler(work_queue).on_created(_Event(src_path="/dirty/.partial.jpg"))
         assert work_queue.empty()
 
     def test_claimed_files_are_ignored(self):
-        work_queue: "queue.Queue[Path | None]" = queue.Queue()
+        work_queue = WorkQueue()
         DirtyFolderHandler(work_queue).on_moved(
             _Event(src_path="/dirty/a.jpg", dest_path="/dirty/.guillotine-x/a.jpg")
         )
         assert work_queue.empty()
 
     def test_a_move_queues_the_destination(self):
-        work_queue: "queue.Queue[Path | None]" = queue.Queue()
+        work_queue = WorkQueue()
         DirtyFolderHandler(work_queue).on_moved(
             _Event(src_path="/dirty/a.tmp", dest_path="/dirty/a.jpg")
         )
-        assert work_queue.get_nowait() == Path("/dirty/a.jpg")
+        assert work_queue.get_nowait().path == Path("/dirty/a.jpg")
 
     def test_a_full_queue_drops_instead_of_blocking(self):
-        work_queue: "queue.Queue[Path | None]" = queue.Queue(maxsize=1)
+        work_queue = WorkQueue(maxsize=1)
         handler = DirtyFolderHandler(work_queue)
         handler.on_created(_Event(src_path="/dirty/a.jpg"))
         handler.on_created(_Event(src_path="/dirty/b.jpg"))  # must not hang
@@ -115,8 +115,60 @@ def test_backlog_is_picked_up_at_startup(config):
     (config.dirty_dir / ".hidden.jpg").write_bytes(b"x")
     (config.dirty_dir / "sub").mkdir()
 
-    work_queue: "queue.Queue[Path | None]" = queue.Queue()
+    work_queue = WorkQueue()
     assert enqueue_existing_files(work_queue, config) == 1
+
+
+class TestWorkQueue:
+    def test_a_waiting_or_active_file_is_not_queued_twice(self, tmp_path):
+        target = tmp_path / "a.jpg"
+        target.write_bytes(b"x")
+        work_queue = WorkQueue()
+
+        assert work_queue.offer(target) is True
+        assert work_queue.offer(target) is False
+        item = work_queue.get_nowait()
+        assert work_queue.offer(target) is False
+        work_queue.finish(item)
+        assert work_queue.offer(target) is True
+
+    def test_a_replacement_and_a_rename_are_both_queued(self, tmp_path):
+        target = tmp_path / "a.jpg"
+        target.write_bytes(b"old")
+        work_queue = WorkQueue()
+        work_queue.offer(target)
+
+        renamed = target.rename(tmp_path / "b.jpg")
+        target.write_bytes(b"new")
+
+        assert work_queue.offer(renamed) is True
+        assert work_queue.offer(target) is True
+
+
+def test_stop_waits_for_the_active_file(config, monkeypatch):
+    started = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
+
+    def slow_handle(path, seen_config):
+        started.set()
+        release.wait(10)
+        finished.set()
+
+    monkeypatch.setattr("guillotine.watcher.handle_file", slow_handle)
+    (config.dirty_dir / "a.jpg").write_bytes(b"x")
+    guillotine = Guillotine(config)
+    guillotine.start()
+    assert started.wait(10)
+
+    stopper = threading.Thread(target=guillotine.stop)
+    stopper.start()
+    stopper.join(0.3)
+    assert stopper.is_alive(), "stop() must not abandon an active file"
+
+    release.set()
+    stopper.join(10)
+    assert not stopper.is_alive() and finished.is_set()
 
 
 def test_observer_is_started_before_backlog_scan(config, monkeypatch):
@@ -164,7 +216,8 @@ def test_a_dropped_file_is_scrubbed_end_to_end(config):
         deadline = time.monotonic() + WATCH_TIMEOUT_SECONDS
         outputs: list[Path] = []
         while time.monotonic() < deadline and not outputs:
-            outputs = [entry for entry in config.clean_dir.iterdir() if entry.is_file()]
+            outputs = [entry for entry in config.clean_dir.iterdir() 
+                       if not entry.name.startswith(".")]
             time.sleep(0.1)
     finally:
         guillotine.stop()

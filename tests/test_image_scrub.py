@@ -4,11 +4,11 @@ import struct
 import zlib
 
 import pytest
-from PIL import Image
+from PIL import Image, ImageOps
 
 from guillotine.errors import ScrubError
 from guillotine.scrubbers.image import scrub_image
-from guillotine.tools import EXIFTOOL, MAT2, find_tool
+from guillotine.tools import EXIFTOOL, MAT2, find_tool, strip_with_exiftool
 
 pytestmark = pytest.mark.skipif(
     find_tool(EXIFTOOL) is None and find_tool(MAT2) is None,
@@ -17,6 +17,7 @@ pytestmark = pytest.mark.skipif(
 
 GPS_IFD_TAG = 0x8825
 MAKE_TAG = 0x010F
+ORIENTATION_TAG = 0x0112
 DESCRIPTION_TAG = 0x010E
 
 
@@ -207,3 +208,40 @@ def test_sixteen_bit_colour_keeps_its_depth_without_reencode(tmp_path):
 
     bit_depth = target.read_bytes()[24]
     assert bit_depth == 16
+
+
+def _write_rotated(path):
+    """Left half red, tagged so that a viewer turns it: red ends up on top."""
+    image = Image.new("RGB", (40, 20), (0, 0, 254))
+    image.paste((254, 0, 0), (0, 0, 20, 20))
+    exif = Image.Exif()
+    exif[ORIENTATION_TAG] = 6  # rotate 90 clockwise to display
+    exif[MAKE_TAG] = "SuperPhone 12"
+    image.save(path, exif=exif)
+
+
+@pytest.mark.parametrize("name", ["portrait.jpg", "portrait.png", "portrait.tif"])
+def test_orientation_is_applied_to_the_pixels(tmp_path, name):
+    target = tmp_path / name
+    _write_rotated(target)
+
+    scrub_image(target, reencode=True, jpeg_quality=92)
+
+    with Image.open(target) as image:
+        assert image.size == (20, 40)
+        red, _, blue = image.convert("RGB").getpixel((10, 5))
+        assert red > 200 and blue < 60
+
+
+@pytest.mark.skipif(find_tool(EXIFTOOL) is None, reason="needs exiftool installed")
+@pytest.mark.parametrize("name", ["portrait.jpg", "portrait.tif"])
+def test_exiftool_keeps_only_the_orientation(tmp_path, name):
+    target = tmp_path / name
+    _write_rotated(target)
+
+    strip_with_exiftool(target)
+
+    with Image.open(target) as image:
+        tags = image.getexif()
+        assert tags.get(MAKE_TAG) is None
+        assert ImageOps.exif_transpose(image).size == (20, 40)

@@ -46,15 +46,17 @@ class Config:
     log_format: str
 
 
-def _read_config_file(path: Path) -> dict[str, str]:
+def _read_config_file(path: Path, required: bool) -> dict[str, str]:
     """Parses a simple KEY=VALUE file. Blank lines and '#' comments ignored."""
     if not path.is_file():
+        if required:
+            raise ConfigError(f"config file not found: {path}")
         return {}
 
     values: dict[str, str] = {}
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         raise ConfigError(f"cannot read config file {path}: {exc}") from exc
 
     for number, raw_line in enumerate(lines, start=1):
@@ -129,9 +131,15 @@ def _reject_overlapping_directories(config_values: dict[str, Path]) -> None:
 
 
 def load_config(config_file: str | None = None) -> Config:
-    """Builds a validated Config or raises ConfigError."""
-    path = Path(config_file or os.environ.get("GUILLOTINE_CONFIG_FILE", DEFAULT_CONFIG_FILE))
-    source = _Source(_read_config_file(path.expanduser()))
+    """Builds a validated Config or raises ConfigError.
+
+    A file the user named must exist: falling back to the defaults would shred
+    originals that the intended settings might have kept.
+    """
+    if config_file is None:
+        config_file = os.environ.get("GUILLOTINE_CONFIG_FILE") or None
+    path = Path(DEFAULT_CONFIG_FILE if config_file is None else config_file).expanduser()
+    source = _Source(_read_config_file(path, required=config_file is not None))
 
     directories = {
         "dirty_dir": source.directory("GUILLOTINE_DIRTY_DIR", "./dirty"),
