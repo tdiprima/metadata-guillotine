@@ -13,7 +13,7 @@ from watchdog.events import FileSystemEvent, FileSystemEventHandler
 from watchdog.observers import Observer
 
 from .config import Config
-from .pipeline import handle_file
+from .pipeline import handle_file, interrupted_files, is_staged
 
 logger = logging.getLogger(__name__)
 
@@ -61,7 +61,7 @@ class DirtyFolderHandler(FileSystemEventHandler):
 
     def _enqueue(self, raw_path: str) -> None:
         path = Path(raw_path)
-        if path.name.startswith("."):
+        if path.name.startswith(".") or is_staged(path):
             return
         try:
             self._queue.put_nowait(path)
@@ -125,6 +125,9 @@ class Guillotine:
 
     def start(self) -> None:
         """Starts workers and the filesystem observer, then returns."""
+        # Before any worker runs, so a live claim is not mistaken for a stale one.
+        interrupted = interrupted_files(self._config)
+
         for index in range(self._config.workers):
             worker = threading.Thread(
                 target=_worker_loop,
@@ -140,7 +143,9 @@ class Guillotine:
         )
         self._observer.start()
 
-        backlog = enqueue_existing_files(self._queue, self._config)
+        for entry in interrupted:
+            self._queue.put(entry)
+        backlog = len(interrupted) + enqueue_existing_files(self._queue, self._config)
 
         logger.info(
             "guillotine armed",

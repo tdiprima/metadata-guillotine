@@ -18,7 +18,7 @@ from guillotine import __version__
 from guillotine.config import Config, ensure_directories, load_config
 from guillotine.errors import ConfigError
 from guillotine.logging_setup import configure_logging
-from guillotine.pipeline import handle_file
+from guillotine.pipeline import handle_file, interrupted_files
 from guillotine.tools import available_tools
 from guillotine.watcher import Guillotine
 
@@ -67,7 +67,7 @@ def check_tools() -> bool:
 
     if tools["mat2"] is None:
         logger.warning(
-            "mat2 is missing; office documents and ebooks will be refused",
+            "mat2 is missing; PDFs, office documents and ebooks will be refused",
             extra={"event": "tools", "status": "degraded"},
         )
     if tools["ffmpeg"] is None:
@@ -81,7 +81,7 @@ def check_tools() -> bool:
 def run_once(config: Config) -> int:
     """Scrubs every file currently in the dirty folder, then returns."""
     processed = 0
-    for entry in sorted(config.dirty_dir.iterdir()):
+    for entry in interrupted_files(config) + sorted(config.dirty_dir.iterdir()):
         if entry.is_file() and not entry.name.startswith("."):
             handle_file(entry, config)
             processed += 1

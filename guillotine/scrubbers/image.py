@@ -18,16 +18,61 @@ LOSSLESS_FORMATS = frozenset({"PNG", "BMP", "TIFF", "GIF", "WEBP"})
 # converted first, since touching a palette index changes the visible colour.
 DIRECT_LSB_MODES = frozenset({"L", "LA", "RGB", "RGBA"})
 
+# 16-bit grayscale, mapped to the offset of the low byte in each sample.
+# Converting these to RGB clips every value above 255.
+SIXTEEN_BIT_LOW_BYTE = {"I;16": 0, "I;16L": 0, "I;16B": 1}
+
 LSB_CLEAR_MASK = 0xFE
+LSB_CLEAR_TABLE = bytes(value & LSB_CLEAR_MASK for value in range(256))
+
+TIFF_BITS_PER_SAMPLE = 258
+TIFF_PHOTOMETRIC = 262
+TIFF_BLACK_IS_ZERO = 1
+
+
+def _reject_unsupported_depth(image: Image.Image) -> None:
+    """Refuses images whose samples Pillow cannot carry through a re-encode.
+
+    Must run before load(), which discards the tile descriptors. Pillow opens
+    16-bit colour as an 8-bit mode, so the mode alone does not reveal the loss.
+    """
+    supported = image.mode not in ("I", "F")
+
+    tags = getattr(image, "tag_v2", None)
+    if tags is not None:
+        bits = tags.get(TIFF_BITS_PER_SAMPLE, (1,))
+        if max(bits) > 8:
+            # Pillow saves 16-bit gray as black-is-zero without inverting it.
+            supported = (
+                image.mode in SIXTEEN_BIT_LOW_BYTE
+                and bits == (16,)
+                and tags.get(TIFF_PHOTOMETRIC) == TIFF_BLACK_IS_ZERO
+            )
+    elif image.format == "PNG" and image.mode not in SIXTEEN_BIT_LOW_BYTE:
+        supported = supported and not any(
+            str(tile[3]).endswith(";16B") for tile in image.tile
+        )
+
+    if not supported:
+        raise ScrubError(
+            f"unsupported high-bit-depth image (mode {image.mode}); "
+            "re-encoding would lose pixel data"
+        )
 
 
 def _flatten_least_significant_bits(image: Image.Image) -> Image.Image:
-    """Zeroes the low bit of every channel byte.
+    """Zeroes the low bit of every channel sample.
 
     LSB steganography hides a payload in exactly those bits. Clearing them
     destroys the payload and shifts each channel by at most 1/255, which no eye
     resolves. A lossy re-encode does this for free; a lossless one does not.
     """
+    if image.mode in SIXTEEN_BIT_LOW_BYTE:
+        samples = bytearray(image.tobytes())
+        low_bytes = slice(SIXTEEN_BIT_LOW_BYTE[image.mode], None, 2)
+        samples[low_bytes] = samples[low_bytes].translate(LSB_CLEAR_TABLE)
+        return Image.frombytes(image.mode, image.size, bytes(samples))
+
     if image.mode not in DIRECT_LSB_MODES:
         image = image.convert("RGBA" if "A" in image.getbands() else "RGB")
 
@@ -76,6 +121,7 @@ def _reencode(path: Path, jpeg_quality: int) -> bool:
                 )
                 return False
 
+            _reject_unsupported_depth(opened)
             opened.load()
             clean = _rebuild_without_metadata(opened)
 

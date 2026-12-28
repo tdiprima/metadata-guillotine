@@ -20,6 +20,9 @@ FFMPEG = "ffmpeg"
 
 DEFAULT_TIMEOUT_SECONDS = 300
 
+PDF_MARKER = b"%PDF-"
+PDF_HEADER_SEARCH_BYTES = 1024
+
 
 @lru_cache(maxsize=None)
 def find_tool(name: str) -> str | None:
@@ -74,8 +77,20 @@ def run_tool(argv: list[str], timeout: int = DEFAULT_TIMEOUT_SECONDS) -> str:
 
 
 def strip_with_exiftool(path: Path) -> None:
-    """Removes every writable tag in place: EXIF, XMP, IPTC, GPS, maker notes."""
+    """Removes every writable tag in place: EXIF, XMP, IPTC, GPS, maker notes.
+
+    Refuses PDFs whatever their extension: exiftool goes by content, and its PDF
+    edits are incremental updates that leave the old metadata recoverable.
+    """
     exiftool = require_tool(EXIFTOOL)
+    try:
+        with open(path, "rb") as handle:
+            header = handle.read(PDF_HEADER_SEARCH_BYTES)
+    except OSError as exc:
+        raise ToolError(f"cannot read {path.name}: {exc}") from exc
+    if PDF_MARKER in header:
+        raise ToolError(f"{path.name} is a PDF; exiftool cannot clean it irreversibly")
+
     run_tool([
         exiftool,
         "-all=",              # drop every tag exiftool knows how to delete

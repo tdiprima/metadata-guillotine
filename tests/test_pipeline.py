@@ -3,11 +3,12 @@
 import pytest
 from PIL import Image
 
-from guillotine.errors import ValidationError
+from guillotine.errors import ScrubError, ValidationError
 from guillotine.filetypes import FileKind
-from guillotine.pipeline import handle_file, process_file
+from guillotine.pipeline import STAGING_PREFIX, handle_file, process_file
 from guillotine.timestamps import NEUTRAL_TIMESTAMP
 from guillotine.tools import EXIFTOOL, MAT2, find_tool
+from main import run_once
 
 needs_stripper = pytest.mark.skipif(
     find_tool(EXIFTOOL) is None and find_tool(MAT2) is None,
@@ -173,3 +174,48 @@ class TestHandleFile:
     def test_success_returns_a_result(self, config):
         result = handle_file(_dirty_jpeg(config), config)
         assert result is not None and result.output_path.is_file()
+
+
+class TestClaim:
+    """Work happens on the claimed original, never on whatever holds its name."""
+
+    @pytest.mark.parametrize("scrub_fails", [False, True])
+    def test_a_replacement_file_is_never_touched(self, config, monkeypatch, scrub_fails):
+        source = _dirty_jpeg(config)
+        original_bytes = source.read_bytes()
+
+        def replace_during_scrub(work_file, kind, seen_config):
+            source.write_bytes(b"replacement")
+            if scrub_fails:
+                raise ScrubError("boom")
+            return ["fake"]
+
+        monkeypatch.setattr("guillotine.pipeline._scrub_in_place", replace_during_scrub)
+        handle_file(source, config)
+
+        assert source.read_bytes() == b"replacement"
+        assert [entry.name for entry in config.dirty_dir.iterdir()] == [source.name]
+        quarantined = [entry.read_bytes() for entry in config.quarantine_dir.iterdir()]
+        assert quarantined == ([original_bytes] if scrub_fails else [])
+
+    def test_hard_linked_file_is_quarantined_with_contents_intact(self, config, tmp_path):
+        outside = tmp_path / "outside.jpg"
+        outside.write_bytes(b"precious")
+        (config.dirty_dir / "link.jpg").hardlink_to(outside)
+
+        assert handle_file(config.dirty_dir / "link.jpg", config) is None
+
+        assert outside.read_bytes() == b"precious"
+        assert (config.quarantine_dir / "link.jpg").exists()
+        assert list(config.clean_dir.iterdir()) == []
+
+    @needs_stripper
+    def test_an_interrupted_claim_is_finished_by_the_next_run(self, config):
+        staging = config.dirty_dir / f"{STAGING_PREFIX}stale"
+        staging.mkdir()
+        _dirty_jpeg(config).rename(staging / "IMG_4929.jpg")
+
+        run_once(config)
+
+        assert list(config.dirty_dir.iterdir()) == []
+        assert len(list(config.clean_dir.iterdir())) == 1

@@ -1,5 +1,8 @@
 """Image scrubbing: tags die, LSB payloads die, odd inputs fail loudly."""
 
+import struct
+import zlib
+
 import pytest
 from PIL import Image
 
@@ -136,3 +139,61 @@ def test_truncated_image_is_rejected(tmp_path):
 
     with pytest.raises(ScrubError):
         scrub_image(truncated, reencode=True, jpeg_quality=92)
+
+
+@pytest.mark.parametrize(
+    ("extension", "mode"), [("png", "I;16"), ("tif", "I;16"), ("tif", "I;16B")]
+)
+def test_sixteen_bit_grayscale_keeps_its_values(tmp_path, extension, mode):
+    target = tmp_path / f"scan.{extension}"
+    byte_order = "big" if mode == "I;16B" else "little"
+    samples = b"".join(value.to_bytes(2, byte_order) for value in (1000, 50001))
+    Image.frombytes(mode, (2, 1), samples).save(target)
+
+    scrub_image(target, reencode=True, jpeg_quality=92)
+
+    with Image.open(target) as image:
+        assert image.mode.startswith("I;16")
+        # 50001 loses only its low bit.
+        assert [image.getpixel((x, 0)) for x in (0, 1)] == [1000, 50000]
+
+
+def _write_sixteen_bit_rgb_png(path):
+    """Pillow cannot write one, so the chunks are assembled by hand."""
+
+    def chunk(kind, data):
+        checksum = zlib.crc32(kind + data)
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", checksum)
+
+    path.write_bytes(
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 16, 2, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(b"\x00" + struct.pack(">HHH", 1000, 30000, 50000)))
+        + chunk(b"IEND", b"")
+    )
+
+
+def _write_white_is_zero_tiff(path):
+    Image.new("I;16", (1, 1), 1000).save(path, tiffinfo={262: 0})
+    with Image.open(path) as image:
+        assert image.tag_v2[262] == 0, "fixture should be white-is-zero"
+
+
+@pytest.mark.parametrize(
+    ("name", "write"),
+    [
+        ("rgb16.png", _write_sixteen_bit_rgb_png),
+        ("inverted.tif", _write_white_is_zero_tiff),
+        ("int32.tif", lambda path: Image.new("I", (1, 1), 70000).save(path)),
+        ("float.tif", lambda path: Image.new("F", (1, 1), 0.5).save(path)),
+    ],
+)
+def test_unsupported_depth_is_rejected_untouched(tmp_path, name, write):
+    target = tmp_path / name
+    write(target)
+    before = target.read_bytes()
+
+    with pytest.raises(ScrubError, match="high-bit-depth"):
+        scrub_image(target, reencode=True, jpeg_quality=92)
+
+    assert target.read_bytes() == before

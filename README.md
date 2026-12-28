@@ -8,15 +8,15 @@ A phone photo carries GPS coordinates, device serial numbers, and timestamps in 
 
 ## Drop it in, get back something that tells nothing
 
-Guillotine watches a folder (`dirty/`) and, the moment a file settles, runs it through a pipeline: validate the file is safe to touch, copy it to a private scratch space, scrub it with the strategy that matches its kind, wipe filesystem timestamps, publish it under a randomized name in `clean/`, then securely shred the original with multiple overwrite passes.
+Guillotine watches a folder (`dirty/`) and, the moment a file settles, runs it through a pipeline: claim the original by moving it into a private staging folder, validate it is safe to touch, copy it to a private scratch space, scrub it with the strategy that matches its kind, wipe filesystem timestamps, publish it under a randomized name in `clean/`, then securely shred the original with multiple overwrite passes.
 
 Each file kind gets a purpose-built strategy:
 
-- **Images** — re-encoded from raw pixels alone (dropping every EXIF/ICC/XMP tag in the process), with the low bit of every channel flattened on lossless formats to destroy any LSB-steganography payload, then run through `mat2` or `exiftool` as a final tag sweep.
+- **Images** — re-encoded from raw pixels alone (dropping every EXIF/ICC/XMP tag in the process), with the low bit of every channel flattened on lossless formats to destroy any LSB-steganography payload (16-bit grayscale keeps its depth; other high-bit-depth images are quarantined, because re-encoding would lose pixel data), then run through `mat2` or `exiftool` as a final tag sweep.
 - **Documents** (PDF, Office formats, ODF, EPUB, SVG) — rebuilt with `mat2`, which strips revision history and embedded thumbnails that tag-only tools leave behind.
 - **Audio/video** — remuxed with `ffmpeg`, copying the streams bit-for-bit into a fresh container with all metadata and chapters dropped — no re-encode, no quality loss.
 
-Anything that can't be verified safe (symlinks, executables, oversized files, unsupported types) is quarantined instead of processed, so a bad file never blocks the queue or gets silently skipped.
+Anything that can't be verified safe (symlinks, hard-linked files, executables, oversized files, unsupported types) is quarantined instead of processed, so a bad file never blocks the queue or gets silently skipped.
 
 ## A concrete run
 
@@ -35,7 +35,7 @@ $ python main.py once
 
 ## Usage
 
-Requires Python 3.13+ and at least one external stripper on `PATH`: [`mat2`](https://0xacab.org/jvoisin/mat2) (preferred — needed for Office/ODF/EPUB) or `exiftool` (fallback, tags only). Install `ffmpeg` too if you want audio/video support.
+Requires Python 3.13+ and at least one external stripper on `PATH`: [`mat2`](https://0xacab.org/jvoisin/mat2) (preferred — needed for PDF/Office/ODF/EPUB) or `exiftool` (fallback, tags only). Install `ffmpeg` too if you want audio/video support.
 
 ```bash
 uv sync

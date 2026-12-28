@@ -62,3 +62,15 @@ def test_unwritable_file_raises_a_domain_error(tmp_path):
             shred(target, passes=1)
     finally:
         directory.chmod(0o700)
+
+
+def test_hard_linked_file_is_refused_and_untouched(tmp_path):
+    original = tmp_path / "original.txt"
+    original.write_text("do not destroy me")
+    link = tmp_path / "link.txt"
+    link.hardlink_to(original)
+
+    with pytest.raises(ScrubError, match="hard-linked"):
+        shred(link, passes=1)
+
+    assert original.read_text() == "do not destroy me"

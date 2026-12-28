@@ -88,6 +88,13 @@ class TestHandler:
         DirtyFolderHandler(work_queue).on_created(_Event(src_path="/dirty/.partial.jpg"))
         assert work_queue.empty()
 
+    def test_claimed_files_are_ignored(self):
+        work_queue: "queue.Queue[Path | None]" = queue.Queue()
+        DirtyFolderHandler(work_queue).on_moved(
+            _Event(src_path="/dirty/a.jpg", dest_path="/dirty/.guillotine-x/a.jpg")
+        )
+        assert work_queue.empty()
+
     def test_a_move_queues_the_destination(self):
         work_queue: "queue.Queue[Path | None]" = queue.Queue()
         DirtyFolderHandler(work_queue).on_moved(

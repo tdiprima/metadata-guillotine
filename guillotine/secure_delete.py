@@ -13,6 +13,7 @@ platter in the first place, which is the strongest version of this guarantee.
 
 import logging
 import os
+import stat
 from pathlib import Path
 
 from .errors import ScrubError
@@ -22,9 +23,25 @@ logger = logging.getLogger(__name__)
 CHUNK_SIZE = 1024 * 1024
 
 
-def _overwrite_file(path: Path, size: int, passes: int) -> None:
-    """Writes random bytes over the file's whole length, `passes` times."""
-    with open(path, "r+b", buffering=0) as handle:
+def _open_no_follow(path: str, flags: int) -> int:
+    return os.open(path, flags | os.O_NOFOLLOW)
+
+
+def _overwrite_file(path: Path, passes: int) -> None:
+    """Writes random bytes over the file's whole length, `passes` times.
+
+    Checks the opened descriptor, not the path, so a swap cannot slip past.
+    """
+    with open(path, "r+b", buffering=0, opener=_open_no_follow) as handle:
+        opened = os.fstat(handle.fileno())
+        if not stat.S_ISREG(opened.st_mode):
+            raise ScrubError(f"refusing to shred {path}: not a regular file")
+        if opened.st_nlink > 1:
+            raise ScrubError(
+                f"refusing to shred {path}: hard-linked, "
+                "overwriting would destroy the other copies"
+            )
+        size = opened.st_size
         for pass_number in range(passes):
             handle.seek(0)
             remaining = size
@@ -59,9 +76,7 @@ def shred(path: Path, passes: int) -> None:
             path.unlink()
             return
 
-        size = path.stat().st_size
-        if size > 0:
-            _overwrite_file(path, size, passes)
+        _overwrite_file(path, passes)
         path.unlink()
     except OSError as exc:
         raise ScrubError(f"could not shred {path}: {exc}") from exc

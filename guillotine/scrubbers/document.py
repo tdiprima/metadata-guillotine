@@ -3,7 +3,8 @@
 mat2 is the right tool here: it rebuilds office and PDF files rather than
 editing tags, so it also removes revision history and embedded thumbnails.
 exiftool is the fallback, and it is a weaker one — it clears document
-properties but leaves internal structure alone.
+properties but leaves internal structure alone. It is never used on PDFs, where its edits are
+incremental updates that leave the old metadata recoverable.
 """
 
 import logging
@@ -15,7 +16,7 @@ from ..tools import EXIFTOOL, MAT2, find_tool, strip_with_exiftool, strip_with_m
 logger = logging.getLogger(__name__)
 
 # Formats where exiftool alone is not an acceptable substitute for mat2.
-MAT2_ONLY_EXTENSIONS = frozenset({".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp", ".epub"})
+MAT2_ONLY_EXTENSIONS = frozenset({".pdf", ".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp", ".epub"})
 
 
 def scrub_document(path: Path) -> list[str]:
